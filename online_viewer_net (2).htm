@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>CS-Lite: Healed & Dangerous</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Courier New', monospace; }
+        #crosshair { position: absolute; top: 50%; left: 50%; width: 20px; height: 20px; border: 2px solid #0f0; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; z-index: 10; }
+        #ui { position: absolute; bottom: 20px; left: 20px; color: #0f0; font-size: 24px; text-shadow: 2px 2px #000; z-index: 5; }
+        #wep-ui { position: absolute; bottom: 20px; right: 20px; color: #fff; font-size: 24px; text-align: right; z-index: 5; }
+        
+        #mod-menu { 
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); 
+            background: rgba(0,0,0,0.9); border: 4px solid #ff6600; padding: 20px; 
+            display: none; color: #ff6600; z-index: 1000; text-align: center; min-width: 350px;
+        }
+        .mod-opt { margin: 10px; padding: 12px; border: 1px solid #ff6600; background: rgba(255,102,0,0.1); font-weight: bold; font-size: 18px; color: #ff6600; }
+        .mod-opt.selected { background: #ff6600; color: #000; box-shadow: 0 0 15px #ff6600; }
+        
+        #pause-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,255,255,0.2); backdrop-filter: blur(5px); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 500; color: #000; }
+        #heal-flash { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: white; opacity: 0; pointer-events: none; z-index: 400; transition: opacity 0.3s; }
+    </style>
+</head>
+<body>
+    <div id="heal-flash"></div>
+    <div id="mod-menu">
+        <h2 style="margin-top:0;">MOD MENU</h2>
+        <div class="mod-opt" id="opt-0">1. IMMORTAL: OFF</div>
+        <div class="mod-opt" id="opt-1">2. KILL ALL</div>
+        <div class="mod-opt" id="opt-2">3. SKIP LEVEL</div>
+        <div class="mod-opt" id="opt-3">4. CAR MODE: OFF</div>
+        <div class="mod-opt" id="opt-4">5. CAR GUN: OFF</div>
+    </div>
+
+    <div id="pause-overlay">
+        <h1 style="font-size: 50px;">LEVEL CLEAR - HEALED</h1>
+        <button id="start-btn" style="padding: 15px 40px; font-size: 24px; background: #ff6600; color: #fff; border: none; cursor: pointer; font-weight: bold; border-radius: 10px;">START MISSION</button>
+    </div>
+
+    <div id="crosshair"></div>
+    <div id="ui">HP: <span id="hp">100</span> | LVL: <span id="lvl">1</span></div>
+    <div id="wep-ui">WEAPON: <span id="cur-wep">AK-47</span></div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+        let level = 1, health = 100, enemies = [], isPaused = true;
+        let isImmortal = false, isCarMode = false, carGunActive = false;
+        let vVel = 0, canJump = true, currentWepIdx = 2;
+        let selectedModIdx = 0, lastDpad = 0, lastWep = 0;
+
+        const weapons = [
+            { name: "KATANA", range: 15, rate: 200, color: 0xffffff, size: [0.05, 0.05, 2] },
+            { name: "PISTOL", range: 200, rate: 300, color: 0x333333, size: [0.1, 0.2, 0.5] },
+            { name: "AK-47", range: 400, rate: 100, color: 0x4a3728, size: [0.15, 0.25, 1.5] },
+            { name: "SNIPER", range: 2000, rate: 1200, color: 0x111111, size: [0.1, 0.2, 2.5] }
+        ];
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x00ffff);
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 2000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+        const sun = new THREE.DirectionalLight(0xffffff, 1); sun.position.set(50, 100, 50); scene.add(sun);
+
+        const orangeMat = new THREE.MeshStandardMaterial({color: 0xff6600});
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(500, 500), orangeMat);
+        floor.rotation.x = -Math.PI/2; scene.add(floor);
+        const w1 = new THREE.Mesh(new THREE.BoxGeometry(500, 20, 5), orangeMat); w1.position.set(0, 10, 250); scene.add(w1);
+        const w2 = new THREE.Mesh(new THREE.BoxGeometry(500, 20, 5), orangeMat); w2.position.set(0, 10, -250); scene.add(w2);
+
+        function createCarMesh(color = 0x0000ff) {
+            const group = new THREE.Group();
+            const body = new THREE.Mesh(new THREE.BoxGeometry(2, 0.8, 4), new THREE.MeshStandardMaterial({color}));
+            const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.6, 2), new THREE.MeshStandardMaterial({color: 0x333333}));
+            cabin.position.y = 0.7; cabin.position.z = -0.2;
+            const wGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.3); const wMat = new THREE.MeshStandardMaterial({color: 0x000000});
+            for(let i=0; i<4; i++) {
+                const w = new THREE.Mesh(wGeo, wMat); w.rotation.z = Math.PI/2;
+                w.position.set(i<2?1.1:-1.1, -0.3, i%2?1.2:-1.2); group.add(w);
+            }
+            group.add(body, cabin); return group;
+        }
+        const carPlayer = createCarMesh(0x0000ff); carPlayer.visible = false; scene.add(carPlayer);
+
+        const wepMesh = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshStandardMaterial());
+        camera.add(wepMesh); scene.add(camera);
+
+        const controls = new PointerLockControls(camera, document.body);
+        document.getElementById('start-btn').onclick = () => controls.lock();
+        controls.addEventListener('lock', () => { isPaused = false; document.getElementById('pause-overlay').style.display = 'none'; document.getElementById('mod-menu').style.display = 'none'; });
+        controls.addEventListener('unlock', () => { if(document.getElementById('mod-menu').style.display !== 'block') document.getElementById('pause-overlay').style.display = 'flex'; isPaused = true; });
+
+        function createHuman() {
+            const group = new THREE.Group();
+            const skin = new THREE.MeshStandardMaterial({color: 0xffdbac});
+            const clothes = new THREE.MeshStandardMaterial({color: Math.random() * 0xffffff});
+            const head = new THREE.Mesh(new THREE.SphereGeometry(0.3), skin); head.position.y = 1.8;
+            const body = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.8, 0.3), clothes); body.position.y = 1.2;
+            const legR = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.8, 0.2), clothes); legR.position.set(0.15, 0.4, 0);
+            const legL = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.8, 0.2), clothes); legL.position.set(-0.15, 0.4, 0);
+            group.add(head, body, legR, legL);
+            group.position.set(Math.random()*200-100, 0, Math.random()*200-100);
+            scene.add(group); head.userData.isEnemy = true; head.userData.parent = group; body.userData.isEnemy = true; body.userData.parent = group;
+            enemies.push({ group, lastShot: Date.now() });
+        }
+
+        // --- THE HEAL FIX ---
+        function startLevel() {
+            health = 100; // FULL HEAL
+            document.getElementById('hp').innerText = health;
+            document.getElementById('lvl').innerText = level;
+            
+            // Visual feedback for healing
+            const flash = document.getElementById('heal-flash');
+            flash.style.opacity = '0.5';
+            setTimeout(() => flash.style.opacity = '0', 300);
+
+            for(let i=0; i<level+1; i++) createHuman();
+        }
+
+        function checkLevel() { if(enemies.length === 0) { level++; startLevel(); } }
+
+        function fire() {
+            if(isPaused) return;
+            if(carGunActive) {
+                const bCar = createCarMesh(0xffff00); bCar.scale.set(0.5, 0.5, 0.5);
+                bCar.position.copy(camera.position); bCar.quaternion.copy(camera.quaternion); scene.add(bCar);
+                const dir = new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion);
+                const loop = () => {
+                    bCar.position.addScaledVector(dir, 2); bCar.rotation.y += 0.2;
+                    enemies.forEach((e, i) => { if(bCar.position.distanceTo(e.group.position) < 4) { scene.remove(e.group); enemies.splice(i,1); scene.remove(bCar); checkLevel(); } });
+                    if(bCar.position.length() < 1000 && bCar.parent) requestAnimationFrame(loop); else scene.remove(bCar);
+                }; loop();
+            } else {
+                const tracer = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 5), new THREE.MeshBasicMaterial({color: 0xffff00}));
+                tracer.position.copy(camera.position); tracer.quaternion.copy(camera.quaternion); scene.add(tracer);
+                setTimeout(() => scene.remove(tracer), 40);
+                const ray = new THREE.Raycaster(); ray.setFromCamera(new THREE.Vector2(0,0), camera);
+                const hits = ray.intersectObjects(scene.children, true);
+                if(hits[0] && hits[0].object.userData.isEnemy && hits[0].distance < weapons[currentWepIdx].range) {
+                    const idx = enemies.findIndex(e => e.group === hits[0].object.userData.parent);
+                    if(idx > -1) { scene.remove(enemies[idx].group); enemies.splice(idx,1); checkLevel(); }
+                }
+            }
+        }
+
+        function handleGamepad() {
+            const gp = navigator.getGamepads()[0]; if(!gp) return;
+            if(gp.buttons[8].pressed && Date.now() - lastDpad > 300) {
+                if(document.getElementById('mod-menu').style.display === 'block') controls.lock();
+                else { controls.unlock(); document.getElementById('mod-menu').style.display = 'block'; updateMenu(); }
+                lastDpad = Date.now();
+            }
+            if(document.getElementById('mod-menu').style.display === 'block') {
+                if(gp.buttons[12].pressed && Date.now() - lastDpad > 200) { selectedModIdx = (selectedModIdx-1+5)%5; updateMenu(); lastDpad = Date.now(); }
+                if(gp.buttons[13].pressed && Date.now() - lastDpad > 200) { selectedModIdx = (selectedModIdx+1)%5; updateMenu(); lastDpad = Date.now(); }
+                if(gp.buttons[0].pressed && Date.now() - lastDpad > 300) { execMod(); lastDpad = Date.now(); }
+                return;
+            }
+            if(!isPaused) {
+                controls.moveForward(-gp.axes[1] * (isCarMode?1.1:0.4)); controls.moveRight(gp.axes[0] * (isCarMode?1.1:0.4));
+                camera.rotation.y -= gp.axes[2] * 0.06; camera.rotation.x = Math.max(-1.5, Math.min(1.5, camera.rotation.x - gp.axes[3] * 0.06));
+                if(gp.buttons[4].pressed && Date.now() - lastWep > 300) { currentWepIdx = (currentWepIdx-1+4)%4; updateWep(); lastWep = Date.now(); }
+                if(gp.buttons[5].pressed && Date.now() - lastWep > 300) { currentWepIdx = (currentWepIdx+1)%4; updateWep(); lastWep = Date.now(); }
+                if(gp.buttons[7].pressed) fire();
+                if(gp.buttons[0].pressed && canJump) { vVel = 0.3; canJump = false; }
+            }
+        }
+
+        function execMod() {
+            if(selectedModIdx === 0) isImmortal = !isImmortal;
+            if(selectedModIdx === 1) { enemies.forEach(e => scene.remove(e.group)); enemies = []; checkLevel(); }
+            if(selectedModIdx === 2) { enemies.forEach(e => scene.remove(e.group)); enemies = []; level++; startLevel(); }
+            if(selectedModIdx === 3) { isCarMode = !isCarMode; carPlayer.visible = isCarMode; wepMesh.visible = !isCarMode; }
+            if(selectedModIdx === 4) carGunActive = !carGunActive; updateMenu();
+        }
+
+        function updateMenu() { for(let i=0; i<5; i++) document.getElementById('opt-'+i).classList.toggle('selected', i === selectedModIdx); document.getElementById('opt-0').innerText = "1. IMMORTAL: " + (isImmortal?"ON":"OFF"); document.getElementById('opt-3').innerText = "4. CAR MODE: " + (isCarMode?"ON":"OFF"); document.getElementById('opt-4').innerText = "5. CAR GUN: " + (carGunActive?"ON":"OFF"); }
+        function updateWep() { const w = weapons[currentWepIdx]; document.getElementById('cur-wep').innerText = w.name; wepMesh.geometry = new THREE.BoxGeometry(w.size[0], w.size[1], w.size[2]); wepMesh.material.color.setHex(w.color); wepMesh.position.set(0.4, -0.4, -0.8); }
+
+        window.onmousedown = () => fire();
+        function animate() {
+            requestAnimationFrame(animate); handleGamepad();
+            if(!isPaused) {
+                camera.position.y += vVel; vVel -= 0.015;
+                if(camera.position.y <= 1.7) { camera.position.y = 1.7; vVel = 0; canJump = true; }
+                if(isCarMode) { carPlayer.position.copy(camera.position).add(new THREE.Vector3(0,-1.5,0)); carPlayer.quaternion.copy(camera.quaternion); enemies.forEach((e, i) => { if(carPlayer.position.distanceTo(e.group.position) < 4.5) { scene.remove(e.group); enemies.splice(i,1); checkLevel(); } }); }
+                enemies.forEach(en => { en.group.lookAt(camera.position.x, 0, camera.position.z); en.group.translateZ(0.18); if(Date.now() - en.lastShot > 1500) { if(!isImmortal) { health -= 10; document.getElementById('hp').innerText = health; } en.lastShot = Date.now(); if(health <= 0) location.reload(); } });
+            }
+            renderer.render(scene, camera);
+        }
+        updateWep(); startLevel(); animate();
+    </script>
+</body>
+</html>
